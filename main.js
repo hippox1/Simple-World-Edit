@@ -121,7 +121,8 @@ function copyCommand(origin, from, to) {
     if (!player) return { status: CustomCommandStatus.Failure, message: "This command must be run by a player." };
 
     const dimension = player.dimension;
-    const { min, max } = orderMinMax(floorVec(from), floorVec(to));
+    const originPos = floorVec(from);
+    const { min, max } = orderMinMax(originPos, floorVec(to));
     const sizeX = max.x - min.x + 1;
     const sizeY = max.y - min.y + 1;
     const sizeZ = max.z - min.z + 1;
@@ -143,9 +144,13 @@ function copyCommand(origin, from, to) {
                                     const block = dimension.getBlock({ x, y, z });
                                     if (block) {
                                         blocks.push({
-                                            dx: x - min.x,
-                                            dy: y - min.y,
-                                            dz: z - min.z,
+                                            // Offsets are relative to the exact position typed as
+                                            // <from>, so pasting later reproduces the same
+                                            // relative layout anchored on that corner - not
+                                            // whichever corner happens to be the numeric min.
+                                            dx: x - originPos.x,
+                                            dy: y - originPos.y,
+                                            dz: z - originPos.z,
                                             permutation: block.permutation,
                                         });
                                     }
@@ -162,7 +167,11 @@ function copyCommand(origin, from, to) {
                 });
             }
 
-            clipboards.set(player.id, { sizeX, sizeY, sizeZ, blocks });
+            clipboards.set(player.id, {
+                minOffset: { x: min.x - originPos.x, y: min.y - originPos.y, z: min.z - originPos.z },
+                maxOffset: { x: max.x - originPos.x, y: max.y - originPos.y, z: max.z - originPos.z },
+                blocks,
+            });
             setActionbar(player, "§aCompleted");
             player.sendMessage(`§aCopied §f${blocks.length}§a blocks §7(${sizeX}x${sizeY}x${sizeZ})§a.`);
         } catch (e) {
@@ -187,8 +196,8 @@ function pasteCommand(origin, at) {
 
     const dimension = player.dimension;
     const base = floorVec(at ?? player.location);
-    const min = base;
-    const max = { x: base.x + clip.sizeX - 1, y: base.y + clip.sizeY - 1, z: base.z + clip.sizeZ - 1 };
+    const min = { x: base.x + clip.minOffset.x, y: base.y + clip.minOffset.y, z: base.z + clip.minOffset.z };
+    const max = { x: base.x + clip.maxOffset.x, y: base.y + clip.maxOffset.y, z: base.z + clip.maxOffset.z };
     const total = clip.blocks.length;
 
     // Bucket the clipboard blocks by which chunk column they'll land in so
