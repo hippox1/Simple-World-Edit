@@ -21,6 +21,15 @@ import {
 const CHUNK_SIZE = 16;
 const BLOCKS_PER_ACTIONBAR_UPDATE = 400;
 
+// dimension.fillBlocks() (used by /swe:set and /swe:replace) enforces a hard
+// engine cap of 32768 blocks per call - "Too many blocks in the specified
+// area". A full-height 16x16 chunk column can easily contain 90k+ blocks
+// (16 * 16 * world height), so fills additionally need to be sliced along Y
+// to stay under that cap. The 0.75 factor leaves headroom below the exact
+// theoretical max in case the engine counts slightly differently.
+const MAX_FILL_VOLUME = 32768;
+const FILL_SLICE_HEIGHT = Math.floor((MAX_FILL_VOLUME / (CHUNK_SIZE * CHUNK_SIZE)) * 0.75); // 96
+
 /** playerId -> { sizeX, sizeY, sizeZ, blocks: [{dx, dy, dz, permutation}] } */
 const clipboards = new Map();
 
@@ -80,6 +89,21 @@ function getChunkColumns(min, max) {
         }
     }
     return columns;
+}
+
+/**
+ * Splits a min/max Y range into slices no taller than FILL_SLICE_HEIGHT.
+ * Combined with a 16x16 chunk column (see getChunkColumns), this keeps every
+ * individual fillBlocks() call under the engine's 32768-block fill limit, so
+ * /swe:set and /swe:replace no longer error out ("too much to handle") on
+ * tall regions or ones that add up to more than ~32k blocks.
+ */
+function getFillSlices(minY, maxY) {
+    const slices = [];
+    for (let y = minY; y <= maxY; y += FILL_SLICE_HEIGHT) {
+        slices.push({ minY: y, maxY: Math.min(maxY, y + FILL_SLICE_HEIGHT - 1) });
+    }
+    return slices;
 }
 
 /**
@@ -270,8 +294,13 @@ function setBlockCommand(origin, from, to, block) {
 
             for (const col of columns) {
                 await withLoadedArea(dimension, col.min, col.max, async () => {
-                    const volume = new BlockVolume(col.min, col.max);
-                    dimension.fillBlocks(volume, block);
+                    for (const slice of getFillSlices(col.min.y, col.max.y)) {
+                        const volume = new BlockVolume(
+                            { x: col.min.x, y: slice.minY, z: col.min.z },
+                            { x: col.max.x, y: slice.maxY, z: col.max.z }
+                        );
+                        dimension.fillBlocks(volume, block);
+                    }
                 });
                 done++;
                 const pct = Math.floor((done / totalCols) * 100);
@@ -309,8 +338,13 @@ function replaceCommand(origin, from, to, find, replace) {
 
             for (const col of columns) {
                 await withLoadedArea(dimension, col.min, col.max, async () => {
-                    const volume = new BlockVolume(col.min, col.max);
-                    dimension.fillBlocks(volume, replace, { blockFilter: { includeTypes: [find.id] } });
+                    for (const slice of getFillSlices(col.min.y, col.max.y)) {
+                        const volume = new BlockVolume(
+                            { x: col.min.x, y: slice.minY, z: col.min.z },
+                            { x: col.max.x, y: slice.maxY, z: col.max.z }
+                        );
+                        dimension.fillBlocks(volume, replace, { blockFilter: { includeTypes: [find.id] } });
+                    }
                 });
                 done++;
                 const pct = Math.floor((done / totalCols) * 100);
